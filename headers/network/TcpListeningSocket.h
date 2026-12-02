@@ -4,6 +4,8 @@
 
 #include <string>
 #include <vector>
+#include <optional>
+#include <chrono>
 #include "../common.h"
 #include "../utils/NotCopyable.h"
 #include "../interfaces/IDataExchanger.h"
@@ -31,6 +33,13 @@ namespace Gicame {
 		~TcpListeningSocket();
 		bool listenTo(const uint16_t port, const uint16_t backlog = DEFAULT_BACKLOG);
 		TcpSocket acceptRequest();
+
+		/**
+		 * Accept a connection, waiting for it at most timeout.
+		 * Return an empty optional when none arrives in time; throw on errors, as acceptRequest().
+		 */
+		std::optional<TcpSocket> acceptRequest(const std::chrono::milliseconds timeout);
+
 		void close();
 
 	};

@@ -7,6 +7,8 @@
 #include <climits>
 #include <string>
 #include <iostream>
+#include <optional>
+#include <chrono>
 
 #ifdef WINDOWS
 #else
@@ -14,6 +16,9 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <errno.h>
 #endif
 
 
@@ -24,6 +29,19 @@
 
 
 using namespace Gicame;
+
+
+static bool setNonBlocking(const SocketDescriptor fd, const bool nonBlocking) {
+#ifdef WINDOWS
+	u_long mode = nonBlocking ? 1u : 0u;
+	return ioctlsocket(fd, FIONBIO, &mode) == 0;
+#else
+	const int flags = fcntl(fd, F_GETFL, 0);
+	if (flags < 0)
+		return false;
+	return fcntl(fd, F_SETFL, nonBlocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK)) == 0;
+#endif
+}
 
 
 TcpListeningSocket::TcpListeningSocket(const InternetProtocolVersion ipv) :
@@ -141,22 +159,7 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
 }
 
 TcpSocket TcpListeningSocket::acceptRequest() {
-	SocketDescriptor newsockfd;
-
-	//The accept procedure is "different" if IPv4 or IPv6 is used
-	//The client address is stored and never used! This is just for debug reasons.
-	/*if(sin_family == AF_INET) {
-		//IPv4 case
-		struct sockaddr_in requestingAddr;
-		socklen_t requestingAddrSize = sizeof(requestingAddr);
-		newsockfd = accept(sockfd, (struct sockaddr*)&requestingAddr, &requestingAddrSize);
-	} else {
-		//IPv6 case
-		struct sockaddr_in6 requestingAddr;
-		socklen_t requestingAddrSize = sizeof(requestingAddr);
-		newsockfd = accept(sockfd, (struct sockaddr*)&requestingAddr, &requestingAddrSize);
-	}*/
-	newsockfd = accept(sockfd, NULL, NULL);
+	SocketDescriptor newsockfd = accept(sockfd, NULL, NULL);
 
 	#ifdef WINDOWS
 	if(newsockfd == INVALID_SOCKET)
@@ -166,6 +169,74 @@ TcpSocket TcpListeningSocket::acceptRequest() {
 		throw RUNTIME_ERROR("accept(...) failed");
 
 	return TcpSocket::fromSockfd(newsockfd, SocketStatus::CONNECTED, sin_family);
+}
+
+std::optional<TcpSocket> TcpListeningSocket::acceptRequest(const std::chrono::milliseconds timeout) {
+	// A client resetting its connection between poll() and accept() empties the queue, and a
+	// blocking accept() would then wait past the timeout. Non-blocking only within this call.
+	if (!setNonBlocking(sockfd, true))
+		throw RUNTIME_ERROR("Unable to make the socket non-blocking");
+
+	// Act as a scope guard
+	struct BlockingRestorer {
+		SocketDescriptor fd;
+		~BlockingRestorer() { setNonBlocking(fd, false); }
+	} restorer{ sockfd };
+
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	while (true) {
+		const long long remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+			deadline - std::chrono::steady_clock::now()
+		).count();
+		const int pollTimeoutMs = remainingMs < 0 ? 0 : (remainingMs > INT_MAX ? INT_MAX : static_cast<int>(remainingMs));
+
+		pollfd pfd = {};
+		pfd.fd = sockfd;
+		pfd.events = POLLIN;
+		#ifdef WINDOWS
+		const int ready = WSAPoll(&pfd, 1, pollTimeoutMs);
+		#else
+		const int ready = poll(&pfd, 1, pollTimeoutMs);
+		#endif
+
+		if (ready == 0)
+			return std::nullopt;
+
+		if (ready < 0) {
+			#ifndef WINDOWS
+			if (errno == EINTR)
+				continue;
+			#endif
+			throw RUNTIME_ERROR("poll(...) failed");
+		}
+
+		const SocketDescriptor newsockfd = accept(sockfd, NULL, NULL);
+
+		#ifdef WINDOWS
+		if (newsockfd == INVALID_SOCKET) {
+			const int error = WSAGetLastError();
+			if (error == WSAEWOULDBLOCK || error == WSAECONNRESET)
+				continue;  // The connection went away after poll()
+			throw RUNTIME_ERROR("accept(...) failed");
+		}
+		#else
+		if (newsockfd < 0) {
+			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR)
+				continue;  // The connection went away after poll(), or a signal arrived
+			throw RUNTIME_ERROR("accept(...) failed");
+		}
+		#endif
+
+		// Built first, so that the descriptor is closed if the next step throws.
+		TcpSocket accepted = TcpSocket::fromSockfd(newsockfd, SocketStatus::CONNECTED, sin_family);
+
+		// Windows, macOS and BSD pass the non-blocking mode on to the accepted socket, Linux
+		// does not: TcpSocket expects a blocking one everywhere.
+		if (!setNonBlocking(newsockfd, false))
+			throw RUNTIME_ERROR("Unable to make the accepted socket blocking");
+
+		return std::optional<TcpSocket>(std::move(accepted));
+	}
 }
 
 void TcpListeningSocket::close() {

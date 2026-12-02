@@ -12,6 +12,7 @@
 #include "../headers/concurrency/InterprocessSignal.h"
 #include "../headers/concurrency/InterprocessQueue.h"
 #include "../headers/concurrency/InterprocessMutex.h"
+#include "../headers/network/TcpListeningSocket.h"
 #include <stdint.h>
 #include <stdexcept>
 #include <string>
@@ -1140,4 +1141,45 @@ TEST_CASE("SignalGroup - concurrent producers on every index are all served", "[
         REQUIRE(consumed[i] > 0);
         REQUIRE(consumed[i] <= roundsPerProducer);
     }
+}
+
+TEST_CASE("TcpListeningSocket - acceptRequest with timeout", "[network]") {
+    using namespace std::chrono_literals;
+    constexpr uint16_t port = 47613u;
+
+    TcpListeningSocket listener;
+    REQUIRE(listener.listenTo(port));
+    REQUIRE(!listener.acceptRequest(100ms).has_value());   // Nobody connects
+
+    std::thread client([&]() {
+        try {
+            TcpSocket socket;
+            if (!socket.connectTo(std::string("127.0.0.1"), port))
+                return;
+            std::this_thread::sleep_for(200ms);   // The server must wait for the data
+            const uint32_t value = 42u;
+            socket.send(&value, sizeof(value));
+            std::this_thread::sleep_for(200ms);
+        }
+        catch (...) {}
+    });
+
+    std::optional<TcpSocket> accepted = listener.acceptRequest(5000ms);
+    uint32_t received = 0u;
+    bool receiveThrew = false;
+    if (accepted) {
+        accepted->setReceptionBlocking(true);
+        try {
+            // Fails at once if the accepted socket inherited the non-blocking mode
+            accepted->receive(&received, sizeof(received));
+        }
+        catch (...) {
+            receiveThrew = true;
+        }
+    }
+    client.join();
+
+    REQUIRE(accepted.has_value());
+    REQUIRE(!receiveThrew);
+    REQUIRE(received == 42u);
 }
