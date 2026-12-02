@@ -522,6 +522,49 @@ TEST_CASE("InterprocessSignal - signal() raised before wait() is not lost", "[co
     REQUIRE(master.wait() == Concurrency::WaitResult::OK);   // Hangs if the signal was dropped
 }
 
+TEST_CASE("InterprocessSignal - wait(timeout) gives up when nobody signals", "[concurrency]") {
+    using namespace std::chrono_literals;
+    Concurrency::InterprocessSignal master("TestIpSignalTimeout", Concurrency::ConcurrencyRole::MASTER);
+
+    const auto start = std::chrono::steady_clock::now();
+    const Concurrency::WaitResult result = master.wait(300ms);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+
+    REQUIRE(result == Concurrency::WaitResult::TIMEOUT_ELAPSED);
+    REQUIRE(elapsedMs >= 290);   // Small slack to absorb clock granularity
+}
+
+TEST_CASE("InterprocessSignal - wait(timeout) keeps a signal raised before it", "[concurrency]") {
+    using namespace std::chrono_literals;
+    Concurrency::InterprocessSignal master("TestIpSignalTimeoutEarly", Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessSignal slave("TestIpSignalTimeoutEarly", Concurrency::ConcurrencyRole::SLAVE);
+
+    slave.signal();
+    REQUIRE(master.wait(5000ms) == Concurrency::WaitResult::OK);
+    REQUIRE(master.wait(0ms) == Concurrency::WaitResult::TIMEOUT_ELAPSED);   // Consumed once
+}
+
+TEST_CASE("InterprocessSignal - wait(timeout) wakes up when signaled meanwhile", "[concurrency]") {
+    using namespace std::chrono_literals;
+    Concurrency::InterprocessSignal master("TestIpSignalTimeoutWake", Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessSignal slave("TestIpSignalTimeoutWake", Concurrency::ConcurrencyRole::SLAVE);
+
+    std::thread signaler([&]() {
+        std::this_thread::sleep_for(100ms);
+        slave.signal();
+    });
+
+    const auto start = std::chrono::steady_clock::now();
+    const Concurrency::WaitResult result = master.wait(5000ms);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    signaler.join();
+
+    REQUIRE(result == Concurrency::WaitResult::OK);
+    REQUIRE(elapsedMs < 4000);   // Woken by the signal, not by the timeout
+}
+
 TEST_CASE("InterprocessQueue - a slave can reattach after the previous slave has gone", "[concurrency]") {
     // E.g. the peer process restarts while the master keeps running.
     Concurrency::InterprocessQueue master("TestIpQueueReattach", 64u, Concurrency::ConcurrencyRole::MASTER);

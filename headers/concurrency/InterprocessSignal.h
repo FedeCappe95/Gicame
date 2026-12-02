@@ -9,6 +9,7 @@
 #include "./WaitResult.h"
 #include "../sm/SharedMemory.h"
 #include <string>
+#include <chrono>
 #if defined(GICAME_USE_FUTEX)
 #include <atomic>
 #endif
@@ -46,6 +47,12 @@ namespace Gicame::Concurrency {
 		GICAME_API InterprocessSignal(InterprocessSignal&& other);
 		GICAME_API ~InterprocessSignal();
 		GICAME_API WaitResult wait();
+
+		/**
+		 * @brief As wait(), giving up after timeout with TIMEOUT_ELAPSED
+		 */
+		GICAME_API WaitResult wait(const std::chrono::milliseconds timeout);
+
 		GICAME_API void signal();
 
 	};
@@ -63,6 +70,7 @@ namespace Gicame::Concurrency {
 		StubInterprocessSignal(StubInterprocessSignal&&) noexcept {}
 		~StubInterprocessSignal() = default;
 		WaitResult wait() noexcept { return WaitResult::TIMEOUT_ELAPSED; }
+		WaitResult wait(const std::chrono::milliseconds) noexcept { return WaitResult::TIMEOUT_ELAPSED; }
 		void signal() noexcept {}
 
 	};
