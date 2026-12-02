@@ -4,6 +4,7 @@
 
 #include <string>
 #include <vector>
+#include <chrono>
 #include "../common.h"
 #include "../utils/NotCopyable.h"
 #include "../interfaces/IDataExchanger.h"
@@ -64,6 +65,20 @@ namespace Gicame {
 		 * Return false on error.
 		 */
 		bool shutdown();
+
+		/**
+		 * Wait at most timeout until receive() can return without blocking.
+		 * Return true also when the peer has closed the connection: receive() then returns 0.
+		 * Return false when the timeout expires; throw on errors.
+		 */
+		bool waitReadable(const std::chrono::milliseconds timeout) const;
+
+		/**
+		 * Number of bytes that receive() can return right now without blocking; throw on errors.
+		 * It is a lower bound: more data may arrive meanwhile. After waitReadable() returned true,
+		 * 0 means the peer has closed the connection.
+		 */
+		size_t availableBytes() const;
 
 		/**
 		 * Return true if the socket is connected

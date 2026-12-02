@@ -1183,3 +1183,68 @@ TEST_CASE("TcpListeningSocket - acceptRequest with timeout", "[network]") {
     REQUIRE(!receiveThrew);
     REQUIRE(received == 42u);
 }
+
+TEST_CASE("TcpSocket - waitReadable", "[network]") {
+    using namespace std::chrono_literals;
+    constexpr uint16_t port = 47614u;
+
+    TcpListeningSocket listener;
+    REQUIRE(listener.listenTo(port));
+
+    std::atomic<bool> sendNow{false};
+    std::atomic<bool> closeNow{false};
+    std::thread client([&]() {
+        try {
+            TcpSocket socket;
+            if (!socket.connectTo(std::string("127.0.0.1"), port))
+                return;
+            while (!sendNow)
+                std::this_thread::sleep_for(1ms);
+            const uint32_t value = 42u;
+            socket.send(&value, sizeof(value));
+            while (!closeNow)
+                std::this_thread::sleep_for(1ms);
+        }
+        catch (...) {}
+    });
+
+    std::optional<TcpSocket> accepted = listener.acceptRequest(5000ms);
+    bool readableBeforeData = true;
+    bool readableWithData = false;
+    bool readableAfterClose = false;
+    size_t availableWithData = 0u;
+    size_t availableAfterClose = 1u;
+    size_t receivedAfterClose = 1u;
+    uint32_t received = 0u;
+    if (accepted) {
+        readableBeforeData = accepted->waitReadable(100ms);
+        sendNow = true;
+        readableWithData = accepted->waitReadable(5000ms);
+        if (readableWithData) {
+            availableWithData = accepted->availableBytes();
+            accepted->setReceptionBlocking(true);
+            accepted->receive(&received, sizeof(received));
+        }
+        closeNow = true;
+        // A peer that closes must wake the wait, or a receiving loop would never notice it
+        readableAfterClose = accepted->waitReadable(5000ms);
+        if (readableAfterClose) {
+            availableAfterClose = accepted->availableBytes();
+            receivedAfterClose = accepted->receive(&received, sizeof(received));
+        }
+    }
+    else {
+        sendNow = true;
+        closeNow = true;
+    }
+    client.join();
+
+    REQUIRE(accepted.has_value());
+    REQUIRE(!readableBeforeData);
+    REQUIRE(readableWithData);
+    REQUIRE(availableWithData == sizeof(uint32_t));   // A 4-byte send over loopback arrives whole
+    REQUIRE(received == 42u);
+    REQUIRE(readableAfterClose);
+    REQUIRE(availableAfterClose == 0u);
+    REQUIRE(receivedAfterClose == 0u);
+}

@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <climits>
+#include <chrono>
 
 #ifdef WINDOWS
 #else
@@ -10,6 +12,8 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <poll.h>
 #include <errno.h>
 #include <codecvt>
 #endif
@@ -214,6 +218,54 @@ bool TcpSocket::shutdown() {
 	#else
 	return ::shutdown(sockfd, SHUT_RDWR) == 0;
 	#endif
+}
+
+bool TcpSocket::waitReadable(const std::chrono::milliseconds timeout) const {
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	while (true) {
+		const long long remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+			deadline - std::chrono::steady_clock::now()
+		).count();
+		const int pollTimeoutMs = remainingMs < 0 ? 0 : (remainingMs > INT_MAX ? INT_MAX : static_cast<int>(remainingMs));
+
+		pollfd pfd = {};
+		pfd.fd = sockfd;
+		pfd.events = POLLIN;
+		#ifdef WINDOWS
+		const int ready = WSAPoll(&pfd, 1, pollTimeoutMs);
+		#else
+		const int ready = poll(&pfd, 1, pollTimeoutMs);
+		#endif
+
+		if (ready == 0)
+			return false;
+		if (ready < 0) {
+			#ifndef WINDOWS
+			if (errno == EINTR)
+				continue;
+			#endif
+			throw RUNTIME_ERROR("poll(...) failed");
+		}
+		if (pfd.revents & POLLNVAL)
+			throw RUNTIME_ERROR("Invalid socket");
+
+		// POLLHUP and POLLERR also mean that receive() will not block: it returns 0 or reports
+		// the error, and the caller needs to see that rather than wait forever.
+		return true;
+	}
+}
+
+size_t TcpSocket::availableBytes() const {
+	#ifdef WINDOWS
+	u_long count = 0u;
+	if (ioctlsocket(sockfd, FIONREAD, &count) != 0)
+		throw RUNTIME_ERROR("ioctlsocket(FIONREAD) failed");
+	#else
+	int count = 0;
+	if (ioctl(sockfd, FIONREAD, &count) != 0 || count < 0)
+		throw RUNTIME_ERROR("ioctl(FIONREAD) failed");
+	#endif
+	return static_cast<size_t>(count);
 }
 
 bool TcpSocket::isConnected() const {
