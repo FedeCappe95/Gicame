@@ -26,6 +26,8 @@ namespace Gicame::Concurrency::Impl {
 		{}
 		void waitDataPresent() { dataPresentEvent.wait(); }
 		void waitDataFree() { dataFreeEvent.wait(); }
+		WaitResult waitDataPresent(const std::chrono::milliseconds timeout) { return dataPresentEvent.wait(timeout); }
+		WaitResult waitDataFree(const std::chrono::milliseconds timeout) { return dataFreeEvent.wait(timeout); }
 		void signalDataPresent() { dataPresentEvent.signal(); }
 		void signalDataFree() { dataFreeEvent.signal(); }
 	};
@@ -37,6 +39,9 @@ namespace Gicame::Concurrency::Impl {
 		SLIntPrQueueLockPolicy() noexcept {}
 		void waitDataPresent() const noexcept {}
 		void waitDataFree() const noexcept {}
+		// Spinning: the ring checks its state and the deadline again right away.
+		WaitResult waitDataPresent(const std::chrono::milliseconds) const noexcept { return WaitResult::OK; }
+		WaitResult waitDataFree(const std::chrono::milliseconds) const noexcept { return WaitResult::OK; }
 		void signalDataPresent() const noexcept {}
 		void signalDataFree() const noexcept {}
 

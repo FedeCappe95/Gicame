@@ -580,6 +580,62 @@ TEST_CASE("InterprocessQueue - a slave can reattach after the previous slave has
     REQUIRE(received == sent);
 }
 
+TEST_CASE("InterprocessQueue - pop with timeout on an empty queue gives up and consumes nothing", "[concurrency]") {
+    using namespace std::chrono_literals;
+    Concurrency::InterprocessQueue master("TestIpQueuePopTimeout", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessQueue slave("TestIpQueuePopTimeout", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    uint32_t received = 0u;
+    const auto start = std::chrono::steady_clock::now();
+    const bool poppedFromEmpty = slave.pop(&received, sizeof(received), 200ms);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+
+    const uint32_t sent = 7u;
+    master.push(&sent, sizeof(sent));
+    const bool poppedAfterPush = slave.pop(&received, sizeof(received), 5000ms);
+
+    REQUIRE(!poppedFromEmpty);
+    REQUIRE(elapsedMs >= 190);   // Small slack to absorb clock granularity
+    REQUIRE(poppedAfterPush);
+    REQUIRE(received == sent);
+}
+
+TEST_CASE("InterprocessQueue - push with timeout on a full queue gives up without writing", "[concurrency]") {
+    using namespace std::chrono_literals;
+    // A ring of 16 bytes holds 15: three uint32_t leave 3 bytes free, not enough for a fourth.
+    Concurrency::InterprocessQueue master("TestIpQueuePushTimeout", 16u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessQueue slave("TestIpQueuePushTimeout", 16u, Concurrency::ConcurrencyRole::SLAVE);
+
+    for (uint32_t value = 1u; value <= 3u; ++value)
+        REQUIRE(master.push(&value, sizeof(value), 0ms));
+
+    const uint32_t extra = 4u;
+    REQUIRE(!master.push(&extra, sizeof(extra), 100ms));
+
+    // A partial write of the refused value would show up here as corrupted data
+    for (uint32_t expected = 1u; expected <= 3u; ++expected) {
+        uint32_t received = 0u;
+        REQUIRE(slave.pop(&received, sizeof(received), 0ms));
+        REQUIRE(received == expected);
+    }
+    REQUIRE(slave.size() == 0u);
+
+    // Data that can never fit is refused at once, not after the timeout
+    const uint8_t tooBig[16] = {};
+    REQUIRE_THROWS(master.push(tooBig, sizeof(tooBig), 5000ms));
+}
+
+TEST_CASE("SLInterprocessQueue - pop with timeout on an empty queue gives up", "[concurrency]") {
+    using namespace std::chrono_literals;
+    // The spinning policy never sleeps: only the ring's own deadline check ends the wait.
+    Concurrency::SLInterprocessQueue master("TestSlIpQueuePopTimeout", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::SLInterprocessQueue slave("TestSlIpQueuePopTimeout", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    uint32_t received = 0u;
+    REQUIRE(!slave.pop(&received, sizeof(received), 100ms));
+}
+
 TEST_CASE("Signal - initial state is not signaled", "[concurrency]") {
     Concurrency::Signal sig;
 
