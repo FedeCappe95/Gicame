@@ -51,7 +51,7 @@ TcpSocket::TcpSocket(
 	const SocketDescriptor sockfd, const SocketStatus socketStatus, const short sin_family
 ) : 
 	sockfd(sockfd), socketStatus(socketStatus), sin_family(sin_family), flagReceptionBlocking(false),
-	flagReceptionRetryOnInterrupt(false)
+	flagRetryOnInterrupt(false)
 {
 	disableSigPipe(sockfd);
 }
@@ -60,7 +60,7 @@ TcpSocket::TcpSocket(const InternetProtocolVersion ipv) :
 	sockfd(INVALID_SOCKET_DESCRIPTOR),
 	socketStatus(SocketStatus::CLOSED),
 	flagReceptionBlocking(false),
-	flagReceptionRetryOnInterrupt(false)
+	flagRetryOnInterrupt(false)
 {
 	#ifdef WINDOWS
 	Gicame::startWsaIfNeeded();
@@ -77,7 +77,7 @@ TcpSocket::TcpSocket(TcpSocket&& other) noexcept :
 	socketStatus(other.socketStatus),
 	sin_family(other.sin_family),
 	flagReceptionBlocking(other.flagReceptionBlocking),
-	flagReceptionRetryOnInterrupt(other.flagReceptionRetryOnInterrupt)
+	flagRetryOnInterrupt(other.flagRetryOnInterrupt)
 {
 	other.sockfd = INVALID_SOCKET_DESCRIPTOR;  // Prevent close() on destructor
 }
@@ -151,6 +151,9 @@ size_t TcpSocket::send(const void* buffer, const size_t size) {
 	int actuallySent = ::send(sockfd, (const char*)buffer, (int)size, SEND_FLAGS);
 	#else
 	int actuallySent = ::send(sockfd, buffer, size, SEND_FLAGS);
+	// A signal handler interrupting send() before any data went out is not a socket error.
+	while (actuallySent < 0 && errno == EINTR && flagRetryOnInterrupt)
+		actuallySent = ::send(sockfd, buffer, size, SEND_FLAGS);
 	#endif
 
 	if (actuallySent < 0) {
@@ -175,7 +178,7 @@ size_t TcpSocket::receive(void* buffer, const size_t size) {
 	#else
 	int actuallyReceived = recv(sockfd, buffer, size, flags);
 	// A signal handler interrupting recv() before any data arrived is not a socket error.
-	while (actuallyReceived < 0 && errno == EINTR && flagReceptionRetryOnInterrupt)
+	while (actuallyReceived < 0 && errno == EINTR && flagRetryOnInterrupt)
 		actuallyReceived = recv(sockfd, buffer, size, flags);
 	#endif
 
@@ -291,8 +294,8 @@ void TcpSocket::setReceptionBlocking(const bool rb) {
 	flagReceptionBlocking = rb;
 }
 
-void TcpSocket::setReceptionRetryOnInterrupt(const bool rroi) {
-	flagReceptionRetryOnInterrupt = rroi;
+void TcpSocket::setRetryOnInterrupt(const bool roi) {
+	flagRetryOnInterrupt = roi;
 }
 
 bool TcpSocket::getSockOptions(const int level, const int optname, void* outValue, const uint32_t outValueSize) const {
