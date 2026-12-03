@@ -45,7 +45,7 @@ static bool setNonBlocking(const SocketDescriptor fd, const bool nonBlocking) {
 
 
 TcpListeningSocket::TcpListeningSocket(const InternetProtocolVersion ipv) :
-	sockfd(0),
+	sockfd(INVALID_SOCKET_DESCRIPTOR),
 	listening(false)
 {
 	sin_family = (ipv == InternetProtocolVersion::IPv4 ? AF_INET : AF_INET6);
@@ -84,17 +84,15 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
     }
 
 	sockfd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    if(sockfd == INVALID_SOCKET) {
+    if(sockfd == INVALID_SOCKET_DESCRIPTOR) {
         freeaddrinfo(result);
-        WSACleanup();
         throw RUNTIME_ERROR("socket(...) failed");
     }
 
 	errorCode = bind(sockfd, result->ai_addr, (int)result->ai_addrlen);
     if(errorCode == SOCKET_ERROR) {
         freeaddrinfo(result);
-        closesocket(sockfd);
-        WSACleanup();
+        close();
         throw RUNTIME_ERROR("bind(...) failed");
     }
 
@@ -102,15 +100,14 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
 
     errorCode = listen(sockfd, backlog);
     if (errorCode == SOCKET_ERROR) {
-        closesocket(sockfd);
-        WSACleanup();
+        close();
         throw RUNTIME_ERROR("listen(...) failed");
     }
 
 	#else
 
 	sockfd = socket(sin_family, SOCK_STREAM, 0);
-	if (sockfd < 0) {
+	if (sockfd == INVALID_SOCKET_DESCRIPTOR) {
 		throw RUNTIME_ERROR("socket(...) failed");
     }
 
@@ -125,7 +122,7 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
 		myAddr.sin_port = htons(port);
 		errorCode = bind(sockfd, (struct sockaddr*) &myAddr, sizeof(myAddr));
 		if(errorCode < 0) {
-			::close(sockfd);
+			close();
 			throw RUNTIME_ERROR("bind(...) failed");
 		}
 
@@ -139,7 +136,7 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
 		myAddr.sin6_port = htons(port);
 		errorCode = bind(sockfd, (struct sockaddr*) &myAddr, sizeof(myAddr));
 		if(errorCode < 0) {
-			::close(sockfd);
+			close();
 			throw RUNTIME_ERROR("bind(...) failed");
 		}
 
@@ -147,7 +144,7 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
 
 	errorCode = listen(sockfd,backlog);
 	if (errorCode < 0) {
-        ::close(sockfd);
+        close();
         throw RUNTIME_ERROR("listen(...) failed");
     }
 
@@ -161,11 +158,7 @@ bool TcpListeningSocket::listenTo(const uint16_t port, const uint16_t backlog) {
 TcpSocket TcpListeningSocket::acceptRequest() {
 	SocketDescriptor newsockfd = accept(sockfd, NULL, NULL);
 
-	#ifdef WINDOWS
-	if(newsockfd == INVALID_SOCKET)
-	#else
-	if(newsockfd < 0)
-	#endif
+	if (newsockfd == INVALID_SOCKET_DESCRIPTOR)
 		throw RUNTIME_ERROR("accept(...) failed");
 
 	return TcpSocket::fromSockfd(newsockfd, SocketStatus::CONNECTED, sin_family);
@@ -213,14 +206,14 @@ std::optional<TcpSocket> TcpListeningSocket::acceptRequest(const std::chrono::mi
 		const SocketDescriptor newsockfd = accept(sockfd, NULL, NULL);
 
 		#ifdef WINDOWS
-		if (newsockfd == INVALID_SOCKET) {
+		if (newsockfd == INVALID_SOCKET_DESCRIPTOR) {
 			const int error = WSAGetLastError();
 			if (error == WSAEWOULDBLOCK || error == WSAECONNRESET)
 				continue;  // The connection went away after poll()
 			throw RUNTIME_ERROR("accept(...) failed");
 		}
 		#else
-		if (newsockfd < 0) {
+		if (newsockfd == INVALID_SOCKET_DESCRIPTOR) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR)
 				continue;  // The connection went away after poll(), or a signal arrived
 			throw RUNTIME_ERROR("accept(...) failed");
@@ -240,13 +233,13 @@ std::optional<TcpSocket> TcpListeningSocket::acceptRequest(const std::chrono::mi
 }
 
 void TcpListeningSocket::close() {
-	if(sockfd > 0) {
+	if (sockfd != INVALID_SOCKET_DESCRIPTOR) {
 		#ifdef WINDOWS
 		closesocket(sockfd);
 		#else
 		::close(sockfd);
 		#endif
-		sockfd = 0;
+		sockfd = INVALID_SOCKET_DESCRIPTOR;
 	}
 	listening = false;
 }

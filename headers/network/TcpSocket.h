@@ -24,6 +24,7 @@ namespace Gicame {
 		SocketStatus socketStatus;
 		short sin_family; // IPv4 (AF_INET) or IPv6 (AF_INET6)
 		bool flagReceptionBlocking;
+		bool flagReceptionRetryOnInterrupt;
 
 	private:
 		TcpSocket(
@@ -102,6 +103,13 @@ namespace Gicame {
 		 * specified
 		 */
 		void setReceptionBlocking(const bool rb);
+
+		/**
+		 * Set the receptionRetryOnInterrupt flag (default false): when receive() is interrupted by a
+		 * signal handler before any data arrived, try again instead of throwing. POSIX only: Windows
+		 * does not interrupt recv() with signals.
+		 */
+		void setReceptionRetryOnInterrupt(const bool rroi);
 
 		/**
 		 * Old-style socket options (getters)

@@ -18,8 +18,10 @@ namespace Gicame {
 
     #ifdef WINDOWS
     typedef SOCKET SocketDescriptor;
+    static constexpr SocketDescriptor INVALID_SOCKET_DESCRIPTOR = INVALID_SOCKET;
     #else
     typedef int SocketDescriptor;
+    static constexpr SocketDescriptor INVALID_SOCKET_DESCRIPTOR = -1;
     #endif
 
     enum class InternetProtocolVersion { IPv4, IPv6 };

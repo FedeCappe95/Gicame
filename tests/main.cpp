@@ -13,6 +13,7 @@
 #include "../headers/concurrency/InterprocessQueue.h"
 #include "../headers/concurrency/InterprocessMutex.h"
 #include "../headers/network/TcpListeningSocket.h"
+#include "../headers/dataTransfer/ObjectReceiver.h"
 #include <stdint.h>
 #include <stdexcept>
 #include <string>
@@ -1346,4 +1347,44 @@ TEST_CASE("TcpSocket - waitReadable", "[network]") {
     REQUIRE(readableAfterClose);
     REQUIRE(availableAfterClose == 0u);
     REQUIRE(receivedAfterClose == 0u);
+}
+
+TEST_CASE("TcpSocket - a peer closing in the middle of a message stops a looping reader", "[network]") {
+    using namespace std::chrono_literals;
+    constexpr uint16_t port = 47615u;
+
+    TcpListeningSocket listener;
+    REQUIRE(listener.listenTo(port));
+
+    std::thread client([&]() {
+        try {
+            TcpSocket socket;
+            if (!socket.connectTo(std::string("127.0.0.1"), port))
+                return;
+            // Announces 100 bytes, sends 10, then goes away
+            const uint64_t announcedSize = 100u;
+            socket.send(&announcedSize, sizeof(announcedSize));
+            const uint8_t partial[10] = {};
+            socket.send(partial, sizeof(partial));
+        }
+        catch (...) {}
+    });
+
+    std::optional<TcpSocket> accepted = listener.acceptRequest(5000ms);
+    bool threw = false;
+    if (accepted) {
+        uint8_t buffer[100];
+        ObjectReceiver receiver(&*accepted);
+        try {
+            receiver.receiveObject(buffer, sizeof(buffer));   // Spins forever if the close goes unnoticed
+        }
+        catch (...) {
+            threw = true;
+        }
+    }
+    client.join();
+
+    REQUIRE(accepted.has_value());
+    REQUIRE(threw);
+    REQUIRE(!accepted->isConnected());
 }

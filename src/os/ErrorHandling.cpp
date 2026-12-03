@@ -4,13 +4,13 @@
 #include <Windows.h>
 #else
 #include <string.h>
+#include <errno.h>
 #endif
 
 
-using namespace Gicame::Error;
-
-
-int getLastCode() {
+// Qualified definitions: with "using namespace" alone these would be new global functions, and
+// the ones declared in Gicame::Error would stay undefined.
+int Gicame::Error::getLastCode() {
     #ifdef WINDOWS
     return WSAGetLastError();
     #else
@@ -18,7 +18,7 @@ int getLastCode() {
     #endif
 }
 
-std::string getLastErrorAsString() {
+std::string Gicame::Error::getLastErrorAsString() {
     #ifdef WINDOWS
 
     char* s = NULL;

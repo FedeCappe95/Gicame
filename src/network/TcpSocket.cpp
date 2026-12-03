@@ -1,5 +1,6 @@
 #include "common.h"
 #include "network/TcpSocket.h"
+#include "os/ErrorHandling.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,24 +50,25 @@ static void disableSigPipe(const SocketDescriptor sockfd) {
 TcpSocket::TcpSocket(
 	const SocketDescriptor sockfd, const SocketStatus socketStatus, const short sin_family
 ) : 
-	sockfd(sockfd), socketStatus(socketStatus), sin_family(sin_family), flagReceptionBlocking(false)
+	sockfd(sockfd), socketStatus(socketStatus), sin_family(sin_family), flagReceptionBlocking(false),
+	flagReceptionRetryOnInterrupt(false)
 {
 	disableSigPipe(sockfd);
 }
 
 TcpSocket::TcpSocket(const InternetProtocolVersion ipv) :
-	sockfd(0),
+	sockfd(INVALID_SOCKET_DESCRIPTOR),
 	socketStatus(SocketStatus::CLOSED),
-	flagReceptionBlocking(false)
+	flagReceptionBlocking(false),
+	flagReceptionRetryOnInterrupt(false)
 {
 	#ifdef WINDOWS
 	Gicame::startWsaIfNeeded();
 	#endif
 	sin_family = (ipv == InternetProtocolVersion::IPv4 ? AF_INET : AF_INET6);
 	sockfd = socket(sin_family, SOCK_STREAM, 0);
-	if (sockfd < 0) {
+	if (sockfd == INVALID_SOCKET_DESCRIPTOR)
 		throw RUNTIME_ERROR("Invalid sockfd");
-    }
 	disableSigPipe(sockfd);
 }
 
@@ -74,9 +76,10 @@ TcpSocket::TcpSocket(TcpSocket&& other) noexcept :
 	sockfd(other.sockfd),
 	socketStatus(other.socketStatus),
 	sin_family(other.sin_family),
-	flagReceptionBlocking(other.flagReceptionBlocking)
+	flagReceptionBlocking(other.flagReceptionBlocking),
+	flagReceptionRetryOnInterrupt(other.flagReceptionRetryOnInterrupt)
 {
-	other.sockfd = 0;  // Prevent close() on destructor
+	other.sockfd = INVALID_SOCKET_DESCRIPTOR;  // Prevent close() on destructor
 }
 
 // Do not close the socket in the destructor unless the TcpSocket is "NOT_COPYABLE"!!
@@ -90,41 +93,23 @@ TcpSocket::~TcpSocket() {
 }
 
 bool TcpSocket::connectTo(const std::string& ip, const uint16_t port) {
-	if (isConnected()) {
+	if (isConnected())
 		throw RUNTIME_ERROR("Already connected socket");
-	}
 
-	int connectionStatus;
-	if (sin_family == AF_INET) {
-		//Connect using IPv4
-		struct sockaddr_in serverAddr;
-		memset(&serverAddr, 0x00, sizeof(serverAddr));
-		serverAddr.sin_family = sin_family;
-	    serverAddr.sin_port = htons(port);
-		serverAddr.sin_addr = IPv4(ip).toInAddr();
-		connectionStatus = connect(sockfd, (struct sockaddr*)&serverAddr, sizeof(serverAddr));
-	} else {
-		//Connect using IPv6
-		struct sockaddr_in6 serverAddr;
-		memset(&serverAddr, 0x00, sizeof(serverAddr));
-		serverAddr.sin6_family = sin_family;
-	    serverAddr.sin6_port = htons(port);
-		serverAddr.sin6_addr = IPv6(ip).toIn6Addr();
-		connectionStatus = connect(sockfd, (struct sockaddr*)&serverAddr, sizeof(serverAddr));
-	}
-
-	socketStatus = connectionStatus == 0 ? SocketStatus::CONNECTED : SocketStatus::SS_ERROR;
-
-	return isConnected();
+	if (sin_family == AF_INET)
+		return connectTo(IPv4(ip), port);
+	else if (sin_family == AF_INET6)
+		return connectTo(IPv6(ip), port);
+	else
+		throw RUNTIME_ERROR("Invalid sin_family");
 }
 
 bool TcpSocket::connectTo(const IPv4& ip, const uint16_t port) {
 	if (isConnected())
 		throw RUNTIME_ERROR("Already connected socket");
 
-	if (sin_family != AF_INET) {
+	if (sin_family != AF_INET)
 		throw RUNTIME_ERROR("Trying to connect to a IPv4 using a IPv6 socket");
-	}
 
 	struct sockaddr_in serverAddr;
 	memset(&serverAddr, 0x00, sizeof(serverAddr));
@@ -141,9 +126,8 @@ bool TcpSocket::connectTo(const IPv6& ip, const uint16_t port) {
 	if (isConnected())
 		throw RUNTIME_ERROR("Already connected socket");
 
-	if (sin_family != AF_INET6) {
+	if (sin_family != AF_INET6)
 		throw RUNTIME_ERROR("Trying to connect to a IPv6 using a IPv4 socket");
-	}
 
 	struct sockaddr_in6 serverAddr;
 	memset(&serverAddr, 0x00, sizeof(serverAddr));
@@ -157,10 +141,11 @@ bool TcpSocket::connectTo(const IPv6& ip, const uint16_t port) {
 }
 
 size_t TcpSocket::send(const void* buffer, const size_t size) {
-	if (size > (size_t)INT_MAX)
+	if (size > static_cast<size_t>(INT_MAX))
 		throw RUNTIME_ERROR("Size too big");
+
 	if (!isConnected())
-		throw RUNTIME_ERROR("It is impossible to send something using a non connected socket");
+		throw RUNTIME_ERROR("Socket not connected");
 
 	#ifdef WINDOWS
 	int actuallySent = ::send(sockfd, (const char*)buffer, (int)size, SEND_FLAGS);
@@ -169,43 +154,55 @@ size_t TcpSocket::send(const void* buffer, const size_t size) {
 	#endif
 
 	if (actuallySent < 0) {
+		const std::string reason = Error::getLastErrorAsString();
 		socketStatus = SocketStatus::SS_ERROR;
-		throw RUNTIME_ERROR("Error sending socket data");
+		throw RUNTIME_ERROR("Error sending socket data: " + reason);
 	}
 
-	return (uint32_t)actuallySent;
+	return static_cast<size_t>(actuallySent);
 }
 
 size_t TcpSocket::receive(void* buffer, const size_t size) {
-	if (size > (size_t)INT_MAX) {
+	if (size > static_cast<size_t>(INT_MAX))
 		throw RUNTIME_ERROR("Receiving too much");
-	}
-	if(!isConnected()) {
-		throw RUNTIME_ERROR("It is impossible to send something using a non connected socket");
-	}
 
+	if (!isConnected())
+		throw RUNTIME_ERROR("Socket not connected");
+
+	const int flags = flagReceptionBlocking ? MSG_WAITALL : 0;
 	#ifdef WINDOWS
-	int actuallyReceived = recv(sockfd, (char*)buffer, (int)size, flagReceptionBlocking ? MSG_WAITALL : 0);
+	int actuallyReceived = recv(sockfd, (char*)buffer, (int)size, flags);
 	#else
-	int actuallyReceived = recv(sockfd, buffer, size, flagReceptionBlocking ? MSG_WAITALL : 0);
+	int actuallyReceived = recv(sockfd, buffer, size, flags);
+	// A signal handler interrupting recv() before any data arrived is not a socket error.
+	while (actuallyReceived < 0 && errno == EINTR && flagReceptionRetryOnInterrupt)
+		actuallyReceived = recv(sockfd, buffer, size, flags);
 	#endif
 
 	if (actuallyReceived < 0) {
+		const std::string reason = Error::getLastErrorAsString();
 		socketStatus = SocketStatus::SS_ERROR;
-		throw RUNTIME_ERROR("Error receiving socket data");
+		throw RUNTIME_ERROR("Error receiving socket data: " + reason);
 	}
 
-	return (uint32_t)actuallyReceived;
+	// For a non-empty request, 0 means the peer has closed the connection: marking it makes the
+	// next receive() throw, instead of returning 0 forever to callers looping until they have all
+	// the bytes they expect.
+	if (actuallyReceived == 0 && size > 0u)
+		socketStatus = SocketStatus::CLOSED;
+
+	return static_cast<size_t>(actuallyReceived);
 }
 
 void TcpSocket::close() {
-	if(sockfd > 0) {
+	// 0 is a valid descriptor on POSIX (e.g. once stdin is closed), so it cannot mean "none".
+	if (sockfd != INVALID_SOCKET_DESCRIPTOR) {
 		#ifdef WINDOWS
 		closesocket(sockfd);
 		#else
 		::close(sockfd);
 		#endif
-		sockfd = 0;
+		sockfd = INVALID_SOCKET_DESCRIPTOR;
 	}
 	socketStatus = SocketStatus::CLOSED;
 }
@@ -269,64 +266,64 @@ size_t TcpSocket::availableBytes() const {
 }
 
 bool TcpSocket::isConnected() const {
-	if (socketStatus != SocketStatus::CONNECTED)
-		return false;
-	int errorCode;
-	this->getSockOptions(SOL_SOCKET, SO_ERROR, &errorCode);
-	return errorCode >= 0;
+	return socketStatus == SocketStatus::CONNECTED;
 }
 
 TcpSocket TcpSocket::fromSockfd(SocketDescriptor sockfd, const SocketStatus socketStatus, const short sin_family) {
-	if(sockfd < 0) {
+	if (sockfd == INVALID_SOCKET_DESCRIPTOR)
 		throw RUNTIME_ERROR("Invalid sockfd");
-	}
 
 	return TcpSocket(sockfd, socketStatus, sin_family);
 }
 
 IPv4 TcpSocket::getPeerIPv4() const {
-	if(sin_family == AF_INET) {
+	if (sin_family != AF_INET)
+		throw RUNTIME_ERROR("Socket is not IPv4");
 
-        //IPv4 case
-        struct sockaddr_in addr;
-        socklen_t addr_size = sizeof(addr);
-        if(getpeername(sockfd, (struct sockaddr *)&addr, &addr_size) < 0) {
-            throw RUNTIME_ERROR("Error in getpeername(...)");
-        }
-		return IPv4((uint32_t)addr.sin_addr.s_addr);
-
-    } else {
-
-		throw RUNTIME_ERROR("Socket is IPv6");
-
-    }
+    struct sockaddr_in addr;
+    socklen_t addr_size = sizeof(addr);
+    if(getpeername(sockfd, (struct sockaddr *)&addr, &addr_size) < 0)
+        throw RUNTIME_ERROR("getpeername(...) falied");
+	return IPv4((uint32_t)addr.sin_addr.s_addr);
 }
 
 void TcpSocket::setReceptionBlocking(const bool rb) {
 	flagReceptionBlocking = rb;
 }
 
+void TcpSocket::setReceptionRetryOnInterrupt(const bool rroi) {
+	flagReceptionRetryOnInterrupt = rroi;
+}
+
 bool TcpSocket::getSockOptions(const int level, const int optname, void* outValue, const uint32_t outValueSize) const {
 	#ifdef WINDOWS
-	if(outValueSize > INT_MAX)
+	if(outValueSize > static_cast<uint32_t>(INT_MAX))
 		throw RUNTIME_ERROR("outValueSize too large. Winsock2 take an integer, max value is INT_MAX");
+	#endif
+
+	// getsockopt writes back the actual length: it needs a variable of its own, not the const
+	// parameter, whose modification would be undefined behaviour.
+	#ifdef WINDOWS
+	int length = static_cast<int>(outValueSize);
+	#else
+	socklen_t length = static_cast<socklen_t>(outValueSize);
 	#endif
 
 	int success = getsockopt(
 		sockfd, level, optname,
 		#ifdef WINDOWS
-		(char*)outValue, (int*)&outValueSize
+		(char*)outValue, &length
 		#else
-		outValue, (socklen_t*)&outValueSize
+		outValue, &length
 		#endif
 	);
 
-	return (success == 0);
+	return success == 0;
 }
 
 bool TcpSocket::setSockOptions(const int level, const int optname, const void* inValue, const uint32_t inValueSize) {
 	#ifdef WINDOWS
-	if(inValueSize > INT_MAX)
+	if(inValueSize > static_cast<uint32_t>(INT_MAX))
 		throw RUNTIME_ERROR("inValueSize too large. Winsock2 take an integer, max value is INT_MAX");
 	#endif
 
@@ -339,5 +336,5 @@ bool TcpSocket::setSockOptions(const int level, const int optname, const void* i
 		#endif
 	);
 
-	return (success == 0);
+	return success == 0;
 }
