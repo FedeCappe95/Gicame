@@ -31,6 +31,7 @@ namespace Gicame {
 			const SocketDescriptor sockfd, const SocketStatus socketStatus,
 			const short sin_family
 		);
+		void renewSocket();
 
 	public:
 		TcpSocket(const InternetProtocolVersion ipv = InternetProtocolVersion::IPv4);
@@ -51,6 +52,14 @@ namespace Gicame {
 		 * Connect to the host specified by "ip". The host has to listen on port "port"
 		 */
 		bool connectTo(const IPv6& ip, const uint16_t port);
+
+		/**
+		 * Resolve host, a name or a numeric address, and connect to the first of its addresses of
+		 * this socket's family that accepts. Blocking: it may query the DNS, with no timeout.
+		 * Throw if host cannot be resolved, return false if no address accepts. Trying a second
+		 * address replaces the underlying socket, so options set on it before are lost.
+		 */
+		bool connectToHost(const std::string& host, const uint16_t port);
 
 		virtual size_t send(const void* buffer, const size_t size) override;
 		virtual size_t receive(void* buffer, const size_t size) override;

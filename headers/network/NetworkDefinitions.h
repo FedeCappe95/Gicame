@@ -3,8 +3,16 @@
 
 
 #include "../common.h"
-#include "./NetworkUtility.h"
 #include <array>
+
+#ifdef WINDOWS
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netinet/in.h>
+#endif
+#include <string>
+#include <vector>
 
 
 namespace Gicame {
@@ -56,6 +64,12 @@ namespace Gicame {
         bool isBroadcastAddress(const IPv4NetMask netmask = NETMASK_24BIT) const;
         bool operator==(const IPv4& other) const;
         bool operator!=(const IPv4& other) const;
+
+        /**
+         * IPv4 addresses of host, a name or a numeric address, in the order the system gives them.
+         * Blocking: it may query the DNS, with no timeout. Throws when host has no IPv4 address.
+         */
+        static std::vector<IPv4> resolve(const std::string& host);
 	};
 
     struct GICAME_API IPv6 {
@@ -68,6 +82,11 @@ namespace Gicame {
         bool operator==(const IPv6& other) const;
         bool operator!=(const IPv6& other) const;
         static IPv6 fromIPv4(const IPv4& ipv4);
+
+        /**
+         * IPv6 addresses of host, as IPv4::resolve(). Throws when host has no IPv6 address.
+         */
+        static std::vector<IPv6> resolve(const std::string& host);
     };
 
 	struct GICAME_API MacAddress {

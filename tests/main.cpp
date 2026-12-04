@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <type_traits>
 #include <vector>
+#include <algorithm>
 
 
 using namespace Gicame;
@@ -1241,6 +1242,52 @@ TEST_CASE("SignalGroup - concurrent producers on every index are all served", "[
         REQUIRE(consumed[i] > 0);
         REQUIRE(consumed[i] <= roundsPerProducer);
     }
+}
+
+TEST_CASE("Addresses read from text reject what is not an address", "[network]") {
+    // E.g. a typo or a host name in a configuration file: connecting to whatever happened to be in
+    // memory would be far worse than an error.
+    REQUIRE_THROWS(IPv4(std::string("192.168.1.300")));
+    REQUIRE_THROWS(IPv4(std::string("localhost")));
+    REQUIRE_THROWS(IPv6(std::string("fe80::zz")));
+    REQUIRE(IPv4(std::string("127.0.0.1")) == IPv4(std::string("127.0.0.1")));
+
+    TcpSocket socket;
+    REQUIRE_THROWS(socket.connectTo(std::string("not-an-address"), 47616u));
+}
+
+TEST_CASE("Host names resolve to addresses, unknown ones throw", "[network]") {
+    const std::vector<IPv4> localhost = IPv4::resolve("localhost");
+    const IPv4 loopback(std::string("127.0.0.1"));
+    REQUIRE(std::find(localhost.begin(), localhost.end(), loopback) != localhost.end());
+
+    // A numeric address resolves to itself, without the DNS
+    REQUIRE(IPv4::resolve("10.1.2.3") == std::vector<IPv4>{ IPv4(std::string("10.1.2.3")) });
+
+    // .invalid is reserved and never resolves (RFC 2606)
+    REQUIRE_THROWS(IPv4::resolve("no-such-host.invalid"));
+}
+
+TEST_CASE("TcpSocket - connectToHost reaches a local listener by name", "[network]") {
+    using namespace std::chrono_literals;
+    constexpr uint16_t port = 47617u;
+
+    TcpListeningSocket listener;
+    REQUIRE(listener.listenTo(port));
+
+    bool connected = false;
+    std::thread client([&]() {
+        try {
+            TcpSocket socket;
+            connected = socket.connectToHost("localhost", port);
+        }
+        catch (...) {}
+    });
+    const std::optional<TcpSocket> accepted = listener.acceptRequest(5000ms);
+    client.join();
+
+    REQUIRE(connected);
+    REQUIRE(accepted.has_value());
 }
 
 TEST_CASE("TcpListeningSocket - acceptRequest with timeout", "[network]") {

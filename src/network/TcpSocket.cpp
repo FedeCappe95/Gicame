@@ -22,7 +22,6 @@
 
 #ifdef MSVC
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "Iphlpapi.lib")
 #endif
 
 
@@ -90,6 +89,45 @@ TcpSocket::TcpSocket(TcpSocket&& other) noexcept :
 // close the socket here.
 TcpSocket::~TcpSocket() {
 	this->close();
+}
+
+void TcpSocket::renewSocket() {
+	// After a failed connect() the state of a socket is unspecified (POSIX): another attempt
+	// needs a new one.
+	close();
+	sockfd = socket(sin_family, SOCK_STREAM, 0);
+	if (sockfd == INVALID_SOCKET_DESCRIPTOR)
+		throw RUNTIME_ERROR("Invalid sockfd: " + Error::getLastErrorAsString());
+	disableSigPipe(sockfd);
+}
+
+bool TcpSocket::connectToHost(const std::string& host, const uint16_t port) {
+	if (isConnected())
+		throw RUNTIME_ERROR("Already connected socket");
+
+	if (sin_family == AF_INET) {
+		const std::vector<IPv4> addresses = IPv4::resolve(host);
+		for (size_t i = 0; i < addresses.size(); ++i) {
+			if (i > 0)
+				renewSocket();
+			if (connectTo(addresses[i], port))
+				return true;
+		}
+	}
+	else if (sin_family == AF_INET6) {
+		const std::vector<IPv6> addresses = IPv6::resolve(host);
+		for (size_t i = 0; i < addresses.size(); ++i) {
+			if (i > 0)
+				renewSocket();
+			if (connectTo(addresses[i], port))
+				return true;
+		}
+	}
+	else {
+		throw RUNTIME_ERROR("Invalid sin_family");
+	}
+
+	return false;
 }
 
 bool TcpSocket::connectTo(const std::string& ip, const uint16_t port) {
