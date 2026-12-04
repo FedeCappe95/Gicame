@@ -48,6 +48,10 @@ typedef void* ptr_t;
     #define WINDOWS
 #endif
 
+#if defined(__linux__) && !defined(LINUX)
+    #define LINUX
+#endif
+
 #if defined(_MSC_VER) && !defined(MSVC)
     #define MSVC
 #endif

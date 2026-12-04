@@ -313,6 +313,30 @@ TEST_CASE("Shared memory - an opener with a smaller size does not shrink the cre
     REQUIRE(*lastByte == 0xA5u);
 }
 
+TEST_CASE("Shared memory - prefault by an opener keeps the data already written", "[shared memory]") {
+    // The opener usually arrives while the creator is already using the memory
+    constexpr size_t size = 64u * 1024u;
+    SharedMemory creator("TestShmPrefault", size);
+    REQUIRE(creator.open(true));
+    creator.prefault();
+    uint8_t* const created = static_cast<uint8_t*>(creator.get());
+    for (size_t offset = 0; offset < size; offset += 1000u)
+        created[offset] = static_cast<uint8_t>(offset / 1000u + 1u);
+
+    SharedMemory opener("TestShmPrefault", size);
+    REQUIRE(opener.open(false));
+    opener.prefault();
+    uint8_t* const opened = static_cast<uint8_t*>(opener.get());
+
+    bool intact = true;
+    for (size_t offset = 0; offset < size; offset += 1000u)
+        intact = intact && opened[offset] == static_cast<uint8_t>(offset / 1000u + 1u);
+    REQUIRE(intact);
+
+    opened[size - 1u] = 0xA5u;   // Still shared and writable after the prefault
+    REQUIRE(created[size - 1u] == 0xA5u);
+}
+
 TEST_CASE("Shared memory - a name the system rejects throws at construction", "[shared memory]") {
     // E.g. names built from pin names or other user input.
     REQUIRE_THROWS(SharedMemory(std::string(300u, 'a'), 16u));

@@ -18,7 +18,10 @@
 #include <fcntl.h>           // For O_* constants
 #include <unistd.h>
 #include <sys/types.h>
+#include <errno.h>
 #endif
+#include "os/ErrorHandling.h"
+#include <stdint.h>
 
 
 #ifdef MSVC
@@ -126,6 +129,15 @@ bool SharedMemory::open(const bool createIfNotExisting) {
 	bool sizeOk;
 	if (createIfNotExisting) {
 		sizeOk = (ftruncate(fd, size) == 0);
+#if defined(_POSIX_ADVISORY_INFO) && _POSIX_ADVISORY_INFO > 0
+		// ftruncate leaves the object sparse: with the backing storage full, the first write to a
+		// page never touched would raise SIGBUS. Reserving every page turns that into an open()
+		// failure. Systems that cannot reserve for this kind of object keep the sparse behaviour.
+		if (sizeOk) {
+			const int reserveError = posix_fallocate(fd, 0, static_cast<off_t>(size));
+			sizeOk = (reserveError == 0 || reserveError == EINVAL || reserveError == ENODEV || reserveError == EOPNOTSUPP);
+		}
+#endif
 	}
 	else {
 		struct stat st;
@@ -175,4 +187,49 @@ void SharedMemory::unlink() {
 
 void SharedMemory::setUnlinkOnDestruction(bool uod) {
 	unlinkOnDestruction = uod;
+}
+
+// One read per page maps every page in this process. A read is enough: these mappings are
+// shared, with no copy-on-write, so a later write does not fault again. Writing instead would
+// corrupt the data of a peer already using the memory.
+static void touchEveryPage(const void* ptr, const size_t size) {
+#ifdef WINDOWS
+	SYSTEM_INFO systemInfo;
+	GetSystemInfo(&systemInfo);
+	const size_t pageSize = systemInfo.dwPageSize;
+#else
+	const size_t pageSize = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+#endif
+	const volatile uint8_t* const bytes = static_cast<const volatile uint8_t*>(ptr);
+	for (size_t offset = 0; offset < size; offset += pageSize)
+		(void)bytes[offset];
+	if (size > 0u)
+		(void)bytes[size - 1u];
+}
+
+void SharedMemory::prefault() {
+	if (!ptr)
+		throw RUNTIME_ERROR("SharedMemory not created or opened");
+
+#if defined(MADV_POPULATE_WRITE)
+	// Linux 5.14+: one call, ready for writing, and errors are reported. Older kernels answer
+	// EINVAL and fall back to touching the pages.
+	if (madvise(ptr, size, MADV_POPULATE_WRITE) == 0)
+		return;
+	if (errno != EINVAL)
+		throw RUNTIME_ERROR("madvise(MADV_POPULATE_WRITE) failed: " + Error::getLastErrorAsString());
+#endif
+
+	touchEveryPage(ptr, size);
+}
+
+bool SharedMemory::lockMemory() {
+	if (!ptr)
+		throw RUNTIME_ERROR("SharedMemory not created or opened");
+
+#ifdef WINDOWS
+	return VirtualLock(ptr, size) != 0;
+#else
+	return mlock(ptr, size) == 0;
+#endif
 }

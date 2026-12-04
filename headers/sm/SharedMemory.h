@@ -45,6 +45,25 @@ namespace Gicame {
 		 */
 		GICAME_API void unlink();
 		GICAME_API void setUnlinkOnDestruction(bool uod);
+
+		/**
+		 * @brief Map every page now, in this process, instead of at its first access
+		 *
+		 * Each process that opens the memory has its own first-access page faults, so each one
+		 * that wants to avoid them must call it. It does not change the content. Throws if the
+		 * memory is not open.
+		 */
+		GICAME_API void prefault();
+
+		/**
+		 * @brief Keep the pages of this process's mapping in RAM, so they do not fault again
+		 *        under memory pressure (mlock / VirtualLock)
+		 *
+		 * Return false when the system limits refuse it: RLIMIT_MEMLOCK on Linux, the working
+		 * set minimum on Windows. The lock ends when the memory is closed.
+		 */
+		GICAME_API bool lockMemory();
+
 		inline void* get() { return ptr; }
 		inline size_t getSize() { return size; }
 

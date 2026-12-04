@@ -35,6 +35,9 @@ static auto initShMem(SharedMemory& shmem, size_t capacity_, ConcurrencyRole cr)
 		throw RUNTIME_ERROR("Unable to open shared memory");
 	// A slave removing the name would stop a restarted slave from reattaching to the master.
 	shmem.setUnlinkOnDestruction(cr == ConcurrencyRole::MASTER);
+	// Each side maps the whole ring now: otherwise its first lap takes a page fault at every page
+	// boundary, right in push() and pop().
+	shmem.prefault();
 
 	const auto [memPtr, newSize] = Utilities::align<CircularBufferDescriptor>(shmem.get(), shmem.getSize());
 	if (!memPtr)
