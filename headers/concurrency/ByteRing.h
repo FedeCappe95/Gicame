@@ -39,6 +39,7 @@ namespace Gicame::Concurrency {
 		void waitFreeSpace(const size_t dataSize);
 		bool waitElemPresent(const size_t dataSize, const std::chrono::milliseconds timeout);
 		bool waitFreeSpace(const size_t dataSize, const std::chrono::milliseconds timeout);
+		bool waitElemPresent(const size_t dataSize, const std::atomic<bool>& interrupted);
 		void writeChunk(const uint8_t* ptr, const size_t chunkSize);
 		void readChunk(uint8_t* ptr, const size_t chunkSize);
 		ByteRing(WaitPolicy&& waiter_);
@@ -65,6 +66,23 @@ namespace Gicame::Concurrency {
 		 *        false). Same size limit as the timed push().
 		 */
 		bool pop(void* outBuffer, const size_t dataSize, const std::chrono::milliseconds timeout);
+
+		/**
+		 * @brief Pop all of dataSize bytes, or nothing if it would have to wait while interrupted
+		 *        is true (then return false). Same size limit as the timed pop().
+		 *
+		 * To interrupt a consumer blocked here, another thread sets interrupted and then calls
+		 * wakeConsumer(). Data already in the ring is returned even when interrupted is true.
+		 */
+		bool pop(void* outBuffer, const size_t dataSize, const std::atomic<bool>& interrupted);
+
+		/**
+		 * @brief Wake the consumer blocked in pop() without writing anything
+		 *
+		 * The interruptible pop() then checks its flag again; any other pop() just waits again.
+		 * The wake is sticky: one sent before the consumer starts waiting is not lost.
+		 */
+		void wakeConsumer();
 
 		size_t size() const noexcept;
 		size_t freeSpace() const noexcept;
@@ -156,6 +174,24 @@ namespace Gicame::Concurrency {
 			now = std::chrono::steady_clock::now();
 		}
 		return false;
+	}
+
+	template <typename WaitPolicy>
+	inline bool ByteRing<WaitPolicy>::waitElemPresent(const size_t dataSize, const std::atomic<bool>& interrupted) {
+		const ipc_size_t t = header->tail.load(std::memory_order_relaxed);
+		if (Impl::circularBufferSize(capacity, cachedHead, t) >= dataSize)
+			return true;
+
+		cachedHead = header->head.load(std::memory_order_acquire);
+		while (Impl::circularBufferSize(capacity, cachedHead, t) < dataSize) {
+			// Checked before every wait: wakeConsumer() is sent after the flag is set, so either
+			// the flag is seen here or the wait below returns at once and the loop sees it next.
+			if (interrupted.load(std::memory_order_acquire))
+				return false;
+			waiter.waitDataPresent();
+			cachedHead = header->head.load(std::memory_order_acquire);
+		}
+		return true;
 	}
 
 	template <typename WaitPolicy>
@@ -293,6 +329,24 @@ namespace Gicame::Concurrency {
 			return false;
 		readChunk(static_cast<uint8_t*>(outBuffer), dataSize);
 		return true;
+	}
+
+	template <typename WaitPolicy>
+	inline bool ByteRing<WaitPolicy>::pop(void* outBuffer, const size_t dataSize, const std::atomic<bool>& interrupted) {
+		if (unlikely(dataSize > capacity - 1u))
+			throw RUNTIME_ERROR("Data larger than the ring cannot be popped interruptibly");
+		if (dataSize == 0u)
+			return true;
+
+		if (!waitElemPresent(dataSize, interrupted))
+			return false;
+		readChunk(static_cast<uint8_t*>(outBuffer), dataSize);
+		return true;
+	}
+
+	template <typename WaitPolicy>
+	inline void ByteRing<WaitPolicy>::wakeConsumer() {
+		waiter.signalDataPresent();
 	}
 
 	template <typename WaitPolicy>
