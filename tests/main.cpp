@@ -26,6 +26,8 @@
 #include <type_traits>
 #include <vector>
 #include <algorithm>
+#include <chrono>
+#include <future>
 
 
 using namespace Gicame;
@@ -660,6 +662,90 @@ TEST_CASE("SLInterprocessQueue - pop with timeout on an empty queue gives up", "
 
     uint32_t received = 0u;
     REQUIRE(!slave.pop(&received, sizeof(received), 100ms));
+}
+
+TEST_CASE("InterprocessQueue - interruptible pop returns false when interrupted and consumes nothing", "[concurrency]") {
+    using namespace std::chrono_literals;
+    Concurrency::InterprocessQueue master("TestIpQueuePopInterrupted", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessQueue slave("TestIpQueuePopInterrupted", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    std::atomic<bool> interrupted{ false };
+    uint32_t received = 0u;
+    auto consumer = std::async(std::launch::async, [&]() {
+        return slave.pop(&received, sizeof(received), interrupted);
+    });
+
+    // Same outcome whether the consumer is already waiting or not: the wake is sticky
+    interrupted.store(true);
+    slave.wakeConsumer();
+
+    // Only a safety net against hanging the suite: an interrupted pop returns at once
+    REQUIRE(consumer.wait_for(5000ms) == std::future_status::ready);
+    REQUIRE(!consumer.get());
+
+    // Nothing was consumed: the next message is read whole
+    const uint32_t sent = 7u;
+    master.push(&sent, sizeof(sent));
+    REQUIRE(slave.pop(&received, sizeof(received), 0ms));
+    REQUIRE(received == sent);
+}
+
+TEST_CASE("InterprocessQueue - interruptible pop still returns the data already in the ring", "[concurrency]") {
+    Concurrency::InterprocessQueue master("TestIpQueuePopInterruptedWithData", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessQueue slave("TestIpQueuePopInterruptedWithData", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    const uint32_t sent = 9u;
+    master.push(&sent, sizeof(sent));
+
+    const std::atomic<bool> interrupted{ true };
+    uint32_t received = 0u;
+    REQUIRE(slave.pop(&received, sizeof(received), interrupted));
+    REQUIRE(received == sent);
+
+    // Empty now: gives up instead of blocking
+    REQUIRE(!slave.pop(&received, sizeof(received), interrupted));
+}
+
+TEST_CASE("InterprocessQueue - interruptible pop keeps waiting after a wake without the flag", "[concurrency]") {
+    using namespace std::chrono_literals;
+    Concurrency::InterprocessQueue master("TestIpQueuePopSpuriousWake", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessQueue slave("TestIpQueuePopSpuriousWake", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    // Sticky: the consumer below wakes once with the flag still false and must wait again
+    slave.wakeConsumer();
+
+    const std::atomic<bool> interrupted{ false };
+    uint32_t received = 0u;
+    auto consumer = std::async(std::launch::async, [&]() {
+        return slave.pop(&received, sizeof(received), interrupted);
+    });
+
+    const uint32_t sent = 11u;
+    master.push(&sent, sizeof(sent));
+
+    // Only a safety net against hanging the suite
+    REQUIRE(consumer.wait_for(5000ms) == std::future_status::ready);
+    REQUIRE(consumer.get());
+    REQUIRE(received == sent);
+}
+
+TEST_CASE("InterprocessQueue - interruptible pop refuses data larger than the ring", "[concurrency]") {
+    Concurrency::InterprocessQueue master("TestIpQueuePopInterruptibleTooBig", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::InterprocessQueue slave("TestIpQueuePopInterruptibleTooBig", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    const std::atomic<bool> interrupted{ false };
+    uint8_t tooBig[64] = {};
+    REQUIRE_THROWS(slave.pop(tooBig, sizeof(tooBig), interrupted));
+}
+
+TEST_CASE("SLInterprocessQueue - interruptible pop on an empty queue gives up once interrupted", "[concurrency]") {
+    // The spinning policy never sleeps: the flag is checked on every turn of the spin.
+    Concurrency::SLInterprocessQueue master("TestSlIpQueuePopInterrupted", 64u, Concurrency::ConcurrencyRole::MASTER);
+    Concurrency::SLInterprocessQueue slave("TestSlIpQueuePopInterrupted", 64u, Concurrency::ConcurrencyRole::SLAVE);
+
+    const std::atomic<bool> interrupted{ true };
+    uint32_t received = 0u;
+    REQUIRE(!slave.pop(&received, sizeof(received), interrupted));
 }
 
 TEST_CASE("Signal - initial state is not signaled", "[concurrency]") {
